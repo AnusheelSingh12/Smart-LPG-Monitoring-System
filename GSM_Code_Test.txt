@@ -1,0 +1,177 @@
+#include <DHT.h>
+#include <HX711.h>
+#include <HardwareSerial.h>
+
+// ===================== CONFIG =====================
+
+#define TEMP_THRESHOLD    45.0
+#define GAS_THRESHOLD     3000
+#define EMPTY_WEIGHT      15.0
+#define FULL_GAS_WEIGHT   14.0
+
+#define PHONE_NUMBER "+91**********"   //
+
+// ===================== PINS =====================
+
+#define DHTPIN        4
+#define DHTTYPE       DHT11
+#define MQ2_PIN       34
+#define HX711_DT      18
+#define HX711_SCK     19
+#define BUZZER_PIN    26
+#define LED_ALERT     27
+
+// GSM UART (RX2 = 16, TX2 = 17)
+HardwareSerial gsm(2);
+
+// ===================== OBJECTS =====================
+
+DHT dht(DHTPIN, DHTTYPE);
+HX711 scale;
+
+// ===================== FLAGS =====================
+
+bool alertSent = false;
+
+// ===================== SETUP =====================
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_ALERT, OUTPUT);
+
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_ALERT, LOW);
+
+  dht.begin();
+
+  // HX711 setup
+  scale.begin(HX711_DT, HX711_SCK);
+  Serial.println("Calibrating scale...");
+  delay(2000);
+  scale.set_scale(1000.0);  // ⚠️ calibrate later
+  scale.tare();
+
+  // GSM setup
+  gsm.begin(9600, SERIAL_8N1, 16, 17);
+  delay(3000);
+
+  Serial.println("Initializing GSM...");
+
+  sendCommand("AT");
+  sendCommand("AT+CMGF=1"); // SMS text mode
+}
+
+// ===================== GSM FUNCTIONS =====================
+
+void sendCommand(String cmd) {
+  gsm.println(cmd);
+  delay(1000);
+  while (gsm.available()) {
+    Serial.write(gsm.read());
+  }
+}
+
+void sendSMS(String message) {
+
+  gsm.println("AT+CMGF=1");
+  delay(1000);
+
+  gsm.print("AT+CMGS=\"");
+  gsm.print(PHONE_NUMBER);
+  gsm.println("\"");
+  delay(1000);
+
+  gsm.print(message);
+  delay(500);
+
+  gsm.write(26); // CTRL+Z
+  delay(5000);
+
+  Serial.println("✅ SMS Sent!");
+}
+
+// ===================== LOOP =====================
+
+void loop() {
+
+  // -------- READ SENSORS --------
+
+  float temperature = dht.readTemperature();
+  float humidity    = dht.readHumidity();
+
+  if (isnan(temperature) || isnan(humidity)) {
+    Serial.println("❌ DHT Read Failed!");
+    delay(2000);
+    return;
+  }
+
+  int gasLevel = analogRead(MQ2_PIN);
+  bool gasLeak = (gasLevel > GAS_THRESHOLD);
+
+  float currentWeight = scale.get_units(10);
+  if (currentWeight < 0) currentWeight = 0;
+
+  float gasWeight = currentWeight - EMPTY_WEIGHT;
+  if (gasWeight < 0) gasWeight = 0;
+
+  float weightPercent = (gasWeight / FULL_GAS_WEIGHT) * 100.0;
+
+  if (weightPercent > 100) weightPercent = 100;
+  if (weightPercent < 0) weightPercent = 0;
+
+  // -------- ALERT LOGIC --------
+
+  bool alert = false;
+  String msg = "🚨 LPG ALERT 🚨\n\n";
+
+  if (gasLeak) {
+    alert = true;
+    msg += "Gas Leak Detected!\n";
+  }
+
+  if (temperature > TEMP_THRESHOLD) {
+    alert = true;
+    msg += "High Temperature!\n";
+  }
+
+  if (weightPercent < 10) {
+    alert = true;
+    msg += "Cylinder Almost Empty!\n";
+  }
+
+  // -------- ACTION --------
+
+  if (alert) {
+
+    digitalWrite(LED_ALERT, HIGH);
+
+    tone(BUZZER_PIN, 1000);
+    delay(300);
+    noTone(BUZZER_PIN);
+
+    // Send SMS only once
+    if (!alertSent) {
+      sendSMS(msg);
+      alertSent = true;
+    }
+
+  } else {
+    digitalWrite(LED_ALERT, LOW);
+    alertSent = false;
+  }
+
+  // -------- DEBUG OUTPUT --------
+
+  Serial.println("------ DATA ------");
+  Serial.print("Temp: "); Serial.print(temperature); Serial.println(" °C");
+  Serial.print("Humidity: "); Serial.print(humidity); Serial.println(" %");
+  Serial.print("Gas Level: "); Serial.println(gasLevel);
+  Serial.print("Gas Leak: "); Serial.println(gasLeak ? "YES ⚠" : "No");
+  Serial.print("Weight: "); Serial.print(currentWeight); Serial.println(" kg");
+  Serial.print("Gas %: "); Serial.print(weightPercent); Serial.println(" %");
+  Serial.println("------------------");
+
+  delay(2000);
+}

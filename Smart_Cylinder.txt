@@ -1,0 +1,55 @@
+#include "HX711.h"
+#include "DHT.h"
+
+// Pin Definitions
+#define DHTPIN 4
+#define DHTTYPE DHT22
+#define MQ_PIN 34
+#define HX711_DT 18
+#define HX711_SCK 19
+
+// Thresholds
+float EMPTY_WEIGHT_THRESHOLD = 2.0; // Example: 2kg is "Empty"
+int GAS_LEAK_THRESHOLD = 400;      // Adjust based on calibration
+
+DHT dht(DHTPIN, DHTTYPE);
+HX711 scale;
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  scale.begin(HX711_DT, HX711_SCK);
+  
+  // Calibration factor: scale.set_scale(INSERT_CALIBRATION_FACTOR_HERE);
+  scale.tare(); // Reset scale to 0 on startup
+}
+
+void loop() {
+  // 1. Read Weight
+  float weight = scale.get_units(5); // Average of 5 readings
+  
+  // 2. Read Gas Levels
+  int gasValue = analogRead(MQ_PIN);
+  
+  // 3. Read Temp/Humidity
+  float t = dht.readTemperature();
+  float h = dht.readHumidity();
+
+  // --- Logic Blocks ---
+
+  // Leak Detection
+  if (gasValue > GAS_LEAK_THRESHOLD) {
+    Serial.println("ALERT: Gas Leak Detected!");
+    // Trigger buzzer or shutoff valve here
+  }
+
+  // Auto-Ordering Logic (Prototype Trigger)
+  if (weight < EMPTY_WEIGHT_THRESHOLD && weight > 0.1) {
+    Serial.println("STATUS: Cylinder Low. Triggering Auto-Order...");
+  }
+
+  // Print Telemetry
+  Serial.printf("Weight: %.2f kg | Gas: %d | Temp: %.1f C\n", weight, gasValue, t);
+  
+  delay(2000);
+}
